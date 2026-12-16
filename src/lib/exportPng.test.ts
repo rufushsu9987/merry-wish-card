@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { layoutCardText, wrapText, type TextRole } from './exportPng'
-import { getThemePalette, resolveTheme, THEMES } from './themes'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  drawCardToCanvas,
+  layoutCardText,
+  loadThemeImage,
+  wrapText,
+  type TextRole,
+} from './exportPng'
+import { getThemeImageUrl, getThemePalette, resolveTheme, THEMES } from './themes'
 
 const fixedMeasure = (value: string) => Array.from(value).length * 10
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -169,5 +175,146 @@ describe('themes', () => {
     expect(resolveTheme('unknown')).toBe('classic')
     expect(resolveTheme('snow')).toBe('snow')
     expect(resolveTheme('gold')).toBe('gold')
+  })
+
+  it('returns the expected artwork path for each theme', () => {
+    expect(getThemeImageUrl('classic')).toBe('/themes/classic.webp')
+    expect(getThemeImageUrl('snow')).toBe('/themes/snow.webp')
+    expect(getThemeImageUrl('gold')).toBe('/themes/gold.webp')
+  })
+})
+
+function createMockCanvasContext() {
+  const fillTexts: Array<{ text: string; x: number; y: number; align: string }> = []
+  const drawImages: Array<unknown[]> = []
+  let clipCalls = 0
+  let strokeCalls = 0
+
+  const gradient = { addColorStop: () => undefined }
+  const ctx = {
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    font: '16px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'top',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetY: 0,
+    createLinearGradient: () => gradient,
+    fillRect: () => undefined,
+    beginPath: () => undefined,
+    closePath: () => undefined,
+    moveTo: () => undefined,
+    lineTo: () => undefined,
+    arc: () => undefined,
+    arcTo: () => undefined,
+    rect: () => undefined,
+    fill: () => undefined,
+    stroke: () => {
+      strokeCalls += 1
+    },
+    clip: () => {
+      clipCalls += 1
+    },
+    save: () => undefined,
+    restore: () => undefined,
+    measureText: (text: string) => {
+      const match = /(\d+(?:\.\d+)?)px/.exec(ctx.font)
+      const size = match ? Number(match[1]) : 16
+      return { width: Array.from(text).length * size * 0.5 }
+    },
+    fillText: (text: string, x: number, y: number) => {
+      fillTexts.push({ text, x, y, align: ctx.textAlign })
+    },
+    drawImage: (...args: unknown[]) => {
+      drawImages.push(args)
+    },
+  }
+
+  return {
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    fillTexts,
+    drawImages,
+    getClipCalls: () => clipCalls,
+    getStrokeCalls: () => strokeCalls,
+  }
+}
+
+describe('drawCardToCanvas', () => {
+  it('draws theme artwork inside the clipped card and keeps text inside the safe center', () => {
+    const mock = createMockCanvasContext()
+    const fakeImage = { naturalWidth: 900, naturalHeight: 1205 } as unknown as CanvasImageSource
+
+    drawCardToCanvas(
+      mock.ctx,
+      { t: 'Alex', w: 'Merry Christmas and warm wishes!', f: 'Sam', th: 'gold' },
+      fakeImage,
+    )
+
+    expect(mock.drawImages).toHaveLength(1)
+    expect(mock.drawImages[0]).toEqual([fakeImage, 0, 0, 900, 1205, 90, 72, 900, 1205])
+    expect(mock.getClipCalls()).toBeGreaterThanOrEqual(2)
+    expect(mock.getStrokeCalls()).toBe(0)
+    expect(mock.fillTexts.length).toBeGreaterThanOrEqual(4)
+
+    for (const entry of mock.fillTexts) {
+      expect(entry.x).toBeGreaterThanOrEqual(297)
+      expect(entry.x).toBeLessThanOrEqual(783)
+      expect(entry.y).toBeGreaterThanOrEqual(340)
+      expect(entry.y).toBeLessThanOrEqual(1050)
+    }
+  })
+
+  it('falls back to gradient and border drawing when no theme image is available', () => {
+    const mock = createMockCanvasContext()
+
+    drawCardToCanvas(mock.ctx, { t: 'Alex', w: 'Happy Holidays', f: 'Sam', th: 'classic' }, null)
+
+    expect(mock.drawImages).toHaveLength(0)
+    expect(mock.getStrokeCalls()).toBe(3)
+  })
+})
+
+describe('loadThemeImage', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('resolves null safely when Image is unavailable', async () => {
+    await expect(loadThemeImage('/themes/classic.webp')).resolves.toBeNull()
+  })
+
+  it('resolves null when the image fails to load', async () => {
+    class FailingImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      naturalWidth = 0
+      naturalHeight = 0
+      set src(_value: string) {
+        queueMicrotask(() => this.onerror?.())
+      }
+    }
+
+    vi.stubGlobal('Image', FailingImage)
+    await expect(loadThemeImage('/themes/snow.webp')).resolves.toBeNull()
+  })
+
+  it('resolves the loaded image when onload succeeds with valid dimensions', async () => {
+    class LoadedImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      naturalWidth = 900
+      naturalHeight = 1205
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+
+    vi.stubGlobal('Image', LoadedImage)
+    const image = await loadThemeImage('/themes/gold.webp')
+    expect(image).not.toBeNull()
+    expect(image?.naturalWidth).toBe(900)
+    expect(image?.naturalHeight).toBe(1205)
   })
 })
