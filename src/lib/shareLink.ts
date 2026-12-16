@@ -1,50 +1,94 @@
+import { DEFAULT_THEME, isThemeId, type ThemeId } from './themes'
+
 export interface CardData {
   v: 1
   t: string
   w: string
   f?: string
+  th?: ThemeId
 }
 
 export interface CardInput {
   t: string
   w: string
   f?: string
+  th?: ThemeId
 }
 
-const MAX_PAYLOAD_LENGTH = 1500
-const MAX_TO_LENGTH = 60
-const MAX_WISH_LENGTH = 280
-const MAX_FROM_LENGTH = 60
+export type DecodeError =
+  | 'empty'
+  | 'too_long'
+  | 'bad_encoding'
+  | 'bad_json'
+  | 'bad_version'
+  | 'missing_field'
+  | 'field_too_long'
+  | 'bad_field'
+
+export type DecodeResult =
+  | { ok: true; card: CardData }
+  | { ok: false; error: DecodeError }
+
+export type HashResult =
+  | { status: 'absent' }
+  | { status: 'valid'; card: CardData }
+  | { status: 'invalid'; error: DecodeError }
+
+export const MAX_PAYLOAD_LENGTH = 1500
+export const MAX_TO_LENGTH = 60
+export const MAX_WISH_LENGTH = 280
+export const MAX_FROM_LENGTH = 60
+
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
 
 export function encodeCard(input: CardInput): string {
   const data: CardData = { v: 1, t: input.t, w: input.w }
   if (input.f !== undefined && input.f.length > 0) {
     data.f = input.f
   }
+  if (input.th !== undefined && input.th !== DEFAULT_THEME) {
+    data.th = input.th
+  }
   return encodePayload(JSON.stringify(data))
 }
 
-export function decodeCard(payload: string): CardData | null {
-  if (payload.length === 0 || payload.length > MAX_PAYLOAD_LENGTH) return null
+export function decodeCardResult(payload: string): DecodeResult {
+  if (payload.length === 0) return { ok: false, error: 'empty' }
+  if (payload.length > MAX_PAYLOAD_LENGTH) return { ok: false, error: 'too_long' }
+  if (!BASE64URL_PATTERN.test(payload)) return { ok: false, error: 'bad_encoding' }
+
+  let json: string
   try {
-    const json = decodePayload(payload)
-    return parseCard(json)
+    json = decodePayload(payload)
   } catch {
-    return null
+    return { ok: false, error: 'bad_encoding' }
   }
+
+  return parseCardResult(json)
+}
+
+export function decodeCard(payload: string): CardData | null {
+  const result = decodeCardResult(payload)
+  return result.ok ? result.card : null
+}
+
+export function parseHashResult(hash: string): HashResult {
+  const payload = hashPayload(hash)
+  if (payload == null) return { status: 'absent' }
+  const result = decodeCardResult(payload)
+  return result.ok
+    ? { status: 'valid', card: result.card }
+    : { status: 'invalid', error: result.error }
 }
 
 export function parseHash(hash: string): CardData | null {
-  const payload = hashPayload(hash)
-  if (payload == null || payload.length === 0) return null
-  return decodeCard(payload)
+  const result = parseHashResult(hash)
+  return result.status === 'valid' ? result.card : null
 }
 
 /** `absent` when the hash has no card param; `invalid` when it does but cannot be read. */
 export function shareHashStatus(hash: string): 'absent' | 'valid' | 'invalid' {
-  const payload = hashPayload(hash)
-  if (payload == null) return 'absent'
-  return decodeCard(payload) ? 'valid' : 'invalid'
+  return parseHashResult(hash).status
 }
 
 export function buildShareUrl(input: CardInput, pageUrl: string): string | null {
@@ -62,25 +106,53 @@ function hashPayload(hash: string): string | null {
   return params.get('c') ?? ''
 }
 
-function parseCard(json: string): CardData | null {
-  const value: unknown = JSON.parse(json)
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
-  const record = value as Record<string, unknown>
-  if (record.v !== 1) return null
-  if (!isBoundedString(record.t, MAX_TO_LENGTH, true)) return null
-  if (!isBoundedString(record.w, MAX_WISH_LENGTH, true)) return null
-  if (record.f !== undefined && !isBoundedString(record.f, MAX_FROM_LENGTH, false)) return null
+function parseCardResult(json: string): DecodeResult {
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    return { ok: false, error: 'bad_json' }
+  }
 
-  const card: CardData = { v: 1, t: record.t, w: record.w }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, error: 'bad_json' }
+  }
+
+  const record = value as Record<string, unknown>
+  if (record.v !== 1) return { ok: false, error: 'bad_version' }
+
+  const toCheck = validateRequiredField(record.t, MAX_TO_LENGTH)
+  if (!toCheck.ok) return toCheck
+
+  const wishCheck = validateRequiredField(record.w, MAX_WISH_LENGTH)
+  if (!wishCheck.ok) return wishCheck
+
+  if (record.f !== undefined) {
+    if (typeof record.f !== 'string') return { ok: false, error: 'bad_field' }
+    if (record.f.length > MAX_FROM_LENGTH) return { ok: false, error: 'field_too_long' }
+  }
+
+  if (record.th !== undefined && typeof record.th !== 'string') {
+    return { ok: false, error: 'bad_field' }
+  }
+
+  const th: ThemeId =
+    typeof record.th === 'string' && isThemeId(record.th) ? record.th : DEFAULT_THEME
+
+  const card: CardData = { v: 1, t: toCheck.value, w: wishCheck.value, th }
   if (typeof record.f === 'string' && record.f.length > 0) card.f = record.f
-  return card
+  return { ok: true, card }
 }
 
-function isBoundedString(value: unknown, max: number, required: boolean): value is string {
-  if (typeof value !== 'string') return false
-  if (value.length > max) return false
-  if (required && value.trim().length === 0) return false
-  return true
+function validateRequiredField(
+  value: unknown,
+  max: number,
+): { ok: true; value: string } | { ok: false; error: DecodeError } {
+  if (value === undefined) return { ok: false, error: 'missing_field' }
+  if (typeof value !== 'string') return { ok: false, error: 'bad_field' }
+  if (value.trim().length === 0) return { ok: false, error: 'missing_field' }
+  if (value.length > max) return { ok: false, error: 'field_too_long' }
+  return { ok: true, value }
 }
 
 function encodePayload(json: string): string {

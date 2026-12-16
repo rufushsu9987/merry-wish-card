@@ -1,0 +1,540 @@
+import type { CardInput } from './shareLink'
+import { getThemePalette, resolveTheme } from './themes'
+
+export const CARD_WIDTH = 1080
+export const CARD_HEIGHT = 1350
+export const EXPORT_FILENAME = 'merry-wish-card.png'
+export const EXPORT_ERROR_MESSAGE =
+  'Could not create the image. Please try again or take a screenshot.'
+
+const SERIF_FONT = 'Palatino, "Palatino Linotype", Georgia, serif'
+const SANS_FONT = '"Segoe UI", system-ui, sans-serif'
+
+const TOKEN_PATTERN =
+  /\s+|[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]|[^\s\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]+/gu
+
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
+interface LayoutStep {
+  scale: number
+  toLineRatio: number
+  wishLineRatio: number
+  fromLineRatio: number
+  gapScale: number
+}
+
+const LAYOUT_STEPS: readonly LayoutStep[] = [
+  ...[1, 0.88, 0.78, 0.7, 0.62, 0.54, 0.46, 0.4].map((scale) => ({
+    scale,
+    toLineRatio: 1.22,
+    wishLineRatio: 1.5,
+    fromLineRatio: 1.3,
+    gapScale: 1,
+  })),
+  { scale: 0.4, toLineRatio: 1.16, wishLineRatio: 1.32, fromLineRatio: 1.2, gapScale: 0.8 },
+  { scale: 0.4, toLineRatio: 1.12, wishLineRatio: 1.18, fromLineRatio: 1.15, gapScale: 0.65 },
+]
+
+function splitGraphemes(value: string): string[] {
+  if (GRAPHEME_SEGMENTER) {
+    return Array.from(GRAPHEME_SEGMENTER.segment(value), (part) => part.segment)
+  }
+  return Array.from(value)
+}
+
+function fitLineWithEllipsis(
+  line: string,
+  maxWidth: number,
+  measureWidth: (value: string) => number,
+): string {
+  const ellipsis = '…'
+  const graphemes = splitGraphemes(line.trimEnd())
+  while (graphemes.length > 0) {
+    const candidate = `${graphemes.join('').trimEnd()}${ellipsis}`
+    if (measureWidth(candidate) <= maxWidth) return candidate
+    graphemes.pop()
+  }
+  return ellipsis
+}
+
+const BACKDROP_DOTS: ReadonlyArray<readonly [number, number, number]> = [
+  [120, 140, 4],
+  [260, 75, 2.5],
+  [460, 48, 3],
+  [790, 56, 3.5],
+  [960, 110, 4],
+  [54, 420, 3],
+  [1030, 390, 3.5],
+  [48, 860, 3.5],
+  [1024, 910, 3],
+  [135, 1298, 4],
+  [540, 1310, 2.5],
+  [945, 1295, 4],
+]
+
+export function wrapText(
+  text: string,
+  maxWidth: number,
+  measureWidth: (value: string) => number,
+): string[] {
+  const paragraphs = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')
+  const lines: string[] = []
+
+  for (const paragraph of paragraphs) {
+    if (paragraph.length === 0) {
+      lines.push('')
+      continue
+    }
+
+    const tokens = paragraph.match(TOKEN_PATTERN) ?? []
+    let current = ''
+    let pendingSpace = ''
+
+    for (const token of tokens) {
+      if (/^\s+$/.test(token)) {
+        if (current.length > 0) pendingSpace = token
+        continue
+      }
+
+      if (current.length > 0) {
+        const candidate = `${current}${pendingSpace}${token}`
+        if (measureWidth(candidate) <= maxWidth) {
+          current = candidate
+          pendingSpace = ''
+          continue
+        }
+        lines.push(current)
+        current = ''
+        pendingSpace = ''
+      }
+
+      if (measureWidth(token) <= maxWidth) {
+        current = token
+        continue
+      }
+
+      // Break over-wide tokens by grapheme cluster so long words wrap and emoji sequences stay intact.
+      let chunk = ''
+      for (const grapheme of splitGraphemes(token)) {
+        const next = `${chunk}${grapheme}`
+        if (chunk.length > 0 && measureWidth(next) > maxWidth) {
+          lines.push(chunk)
+          chunk = grapheme
+        } else {
+          chunk = next
+        }
+      }
+      current = chunk
+    }
+
+    if (current.length > 0 || lines.length === 0) {
+      lines.push(current)
+    } else if (paragraph.trim().length === 0) {
+      lines.push('')
+    }
+  }
+
+  return lines
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.min(radius, width / 2, height / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + r, y)
+  ctx.arcTo(x + width, y, x + width, y + height, r)
+  ctx.arcTo(x + width, y + height, x, y + height, r)
+  ctx.arcTo(x, y + height, x, y, r)
+  ctx.arcTo(x, y, x + width, y, r)
+  ctx.closePath()
+}
+
+export type TextRole = 'to' | 'wish' | 'from'
+
+export interface CardLayoutInput {
+  to: string
+  wish: string
+  from: string
+  contentWidth: number
+  maxContentHeight: number
+  measureWidth: (role: TextRole, fontSize: number, text: string) => number
+}
+
+export interface CardTextLayout {
+  toFontSize: number
+  toLineHeight: number
+  toLines: string[]
+  wishFontSize: number
+  wishLineHeight: number
+  wishLines: string[]
+  fromFontSize: number
+  fromLineHeight: number
+  fromLines: string[]
+  gapAfterTo: number
+  gapBeforeFrom: number
+  totalHeight: number
+  truncated: boolean
+}
+
+function computeTotalHeight(
+  toLines: readonly string[],
+  toLineHeight: number,
+  gapAfterTo: number,
+  wishLines: readonly string[],
+  wishLineHeight: number,
+  fromLines: readonly string[],
+  fromLineHeight: number,
+  gapBeforeFrom: number,
+): number {
+  return (
+    toLines.length * toLineHeight +
+    (wishLines.length > 0 ? gapAfterTo + wishLines.length * wishLineHeight : 0) +
+    (fromLines.length > 0 ? gapBeforeFrom + fromLines.length * fromLineHeight : 0)
+  )
+}
+
+function trimLinesToFit(
+  lines: readonly string[],
+  maxLines: number,
+  maxWidth: number,
+  measureWidth: (value: string) => number,
+): string[] {
+  if (maxLines <= 0 || lines.length === 0) return []
+  if (lines.length <= maxLines) return [...lines]
+  const kept = lines.slice(0, maxLines)
+  kept[kept.length - 1] = fitLineWithEllipsis(kept[kept.length - 1], maxWidth, measureWidth)
+  return kept
+}
+
+export function layoutCardText({
+  to,
+  wish,
+  from,
+  contentWidth,
+  maxContentHeight,
+  measureWidth,
+}: CardLayoutInput): CardTextLayout {
+  let chosen: Omit<CardTextLayout, 'truncated'> | null = null
+
+  for (const step of LAYOUT_STEPS) {
+    const toFontSize = Math.round(56 * step.scale)
+    const toLineHeight = Math.round(toFontSize * step.toLineRatio)
+    const wishFontSize = Math.round(38 * step.scale)
+    const wishLineHeight = Math.round(wishFontSize * step.wishLineRatio)
+    const fromFontSize = Math.round(36 * step.scale)
+    const fromLineHeight = Math.round(fromFontSize * step.fromLineRatio)
+    const gapAfterTo = Math.round(32 * step.scale * step.gapScale)
+    const gapBeforeFrom = from.length > 0 ? Math.round(44 * step.scale * step.gapScale) : 0
+
+    const toLines = wrapText(to, contentWidth, (s) => measureWidth('to', toFontSize, s))
+    const wishLines = wrapText(wish, contentWidth, (s) => measureWidth('wish', wishFontSize, s))
+    const fromLines =
+      from.length > 0
+        ? wrapText(`From ${from}`, contentWidth, (s) => measureWidth('from', fromFontSize, s))
+        : []
+
+    const totalHeight = computeTotalHeight(
+      toLines,
+      toLineHeight,
+      gapAfterTo,
+      wishLines,
+      wishLineHeight,
+      fromLines,
+      fromLineHeight,
+      gapBeforeFrom,
+    )
+
+    chosen = {
+      toFontSize,
+      toLineHeight,
+      toLines,
+      wishFontSize,
+      wishLineHeight,
+      wishLines,
+      fromFontSize,
+      fromLineHeight,
+      fromLines,
+      gapAfterTo,
+      gapBeforeFrom,
+      totalHeight,
+    }
+
+    if (totalHeight <= maxContentHeight) {
+      return { ...chosen, truncated: false }
+    }
+  }
+
+  const base = chosen!
+  const fixedHeight = computeTotalHeight(
+    base.toLines,
+    base.toLineHeight,
+    base.gapAfterTo,
+    [],
+    base.wishLineHeight,
+    base.fromLines,
+    base.fromLineHeight,
+    base.gapBeforeFrom,
+  )
+  const maxWishLines = Math.floor(
+    (maxContentHeight - fixedHeight - base.gapAfterTo) / base.wishLineHeight,
+  )
+
+  if (maxWishLines >= 1 && base.wishLines.length > maxWishLines) {
+    const wishLines = trimLinesToFit(base.wishLines, maxWishLines, contentWidth, (s) =>
+      measureWidth('wish', base.wishFontSize, s),
+    )
+    const totalHeight = computeTotalHeight(
+      base.toLines,
+      base.toLineHeight,
+      base.gapAfterTo,
+      wishLines,
+      base.wishLineHeight,
+      base.fromLines,
+      base.fromLineHeight,
+      base.gapBeforeFrom,
+    )
+    return { ...base, wishLines, totalHeight, truncated: true }
+  }
+
+  // Fallback for extremely constrained heights: drop wish lines first, then trim from/to.
+  let fromLines = base.fromLines
+  let gapBeforeFrom = base.gapBeforeFrom
+  const toHeight = base.toLines.length * base.toLineHeight
+
+  if (fromLines.length > 0) {
+    const maxFromLines = Math.floor(
+      (maxContentHeight - toHeight - gapBeforeFrom) / base.fromLineHeight,
+    )
+    if (maxFromLines >= 1) {
+      fromLines = trimLinesToFit(fromLines, maxFromLines, contentWidth, (s) =>
+        measureWidth('from', base.fromFontSize, s),
+      )
+    } else {
+      fromLines = []
+      gapBeforeFrom = 0
+    }
+  }
+
+  const remainingForTo =
+    maxContentHeight -
+    (fromLines.length > 0 ? gapBeforeFrom + fromLines.length * base.fromLineHeight : 0)
+  const maxToLines = Math.max(0, Math.floor(remainingForTo / base.toLineHeight))
+  const toLines = trimLinesToFit(base.toLines, maxToLines, contentWidth, (s) =>
+    measureWidth('to', base.toFontSize, s),
+  )
+
+  const totalHeight = computeTotalHeight(
+    toLines,
+    base.toLineHeight,
+    0,
+    [],
+    base.wishLineHeight,
+    fromLines,
+    base.fromLineHeight,
+    gapBeforeFrom,
+  )
+
+  return {
+    ...base,
+    toLines,
+    wishLines: [],
+    fromLines,
+    gapAfterTo: 0,
+    gapBeforeFrom,
+    totalHeight,
+    truncated: true,
+  }
+}
+
+export function drawCardToCanvas(ctx: CanvasRenderingContext2D, card: CardInput): void {
+  const palette = getThemePalette(resolveTheme(card.th))
+
+  const backdrop = ctx.createLinearGradient(0, 0, 0, CARD_HEIGHT)
+  backdrop.addColorStop(0, palette.backdropTop)
+  backdrop.addColorStop(1, palette.backdropBottom)
+  ctx.fillStyle = backdrop
+  ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT)
+
+  ctx.fillStyle = palette.backdropDot
+  for (const [dx, dy, radius] of BACKDROP_DOTS) {
+    ctx.beginPath()
+    ctx.arc(dx, dy, radius, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  const cardX = 72
+  const cardY = 84
+  const cardW = CARD_WIDTH - cardX * 2
+  const cardH = CARD_HEIGHT - cardY * 2
+
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.34)'
+  ctx.shadowBlur = 42
+  ctx.shadowOffsetY = 18
+  const cardFill = ctx.createLinearGradient(0, cardY, 0, cardY + cardH)
+  cardFill.addColorStop(0, palette.cardTop)
+  cardFill.addColorStop(1, palette.cardBottom)
+  ctx.fillStyle = cardFill
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, 36)
+  ctx.fill()
+  ctx.restore()
+
+  ctx.lineWidth = 3
+  ctx.strokeStyle = palette.border
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, 36)
+  ctx.stroke()
+
+  ctx.lineWidth = 1.5
+  ctx.strokeStyle = palette.innerBorder
+  roundRectPath(ctx, cardX + 24, cardY + 24, cardW - 48, cardH - 48, 22)
+  ctx.stroke()
+
+  const centerX = CARD_WIDTH / 2
+  const kickerY = cardY + 86
+
+  ctx.fillStyle = palette.accent
+  ctx.font = `600 22px ${SANS_FONT}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const kickerText = '❄  MERRY CHRISTMAS  ❄'
+  ctx.fillText(kickerText, centerX, kickerY)
+
+  const kickerWidth = ctx.measureText(kickerText).width
+  ctx.strokeStyle = palette.innerBorder
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.moveTo(cardX + 76, kickerY)
+  ctx.lineTo(centerX - kickerWidth / 2 - 22, kickerY)
+  ctx.moveTo(centerX + kickerWidth / 2 + 22, kickerY)
+  ctx.lineTo(cardX + cardW - 76, kickerY)
+  ctx.stroke()
+
+  const contentX = 148
+  const contentWidth = CARD_WIDTH - contentX * 2
+  const bodyTop = cardY + 150
+  const bodyBottom = cardY + cardH - 120
+  const availableHeight = bodyBottom - bodyTop
+
+  const toText = card.t.trim() || 'Someone special'
+  const wishText = card.w.trim() || 'Your wish will appear here.'
+  const fromText = card.f?.trim() ?? ''
+
+  const layout = layoutCardText({
+    to: toText,
+    wish: wishText,
+    from: fromText,
+    contentWidth,
+    maxContentHeight: availableHeight,
+    measureWidth: (role, fontSize, text) => {
+      if (role === 'to') {
+        ctx.font = `600 ${fontSize}px ${SERIF_FONT}`
+      } else if (role === 'wish') {
+        ctx.font = `400 ${fontSize}px ${SANS_FONT}`
+      } else {
+        ctx.font = `400 ${fontSize}px ${SERIF_FONT}`
+      }
+      return ctx.measureText(text).width
+    },
+  })
+
+  let cursorY = bodyTop + Math.max(0, (availableHeight - layout.totalHeight) / 2)
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(contentX, bodyTop, contentWidth, availableHeight)
+  ctx.clip()
+
+  ctx.textBaseline = 'top'
+  ctx.textAlign = 'left'
+  ctx.fillStyle = palette.title
+  ctx.font = `600 ${layout.toFontSize}px ${SERIF_FONT}`
+  for (const line of layout.toLines) {
+    ctx.fillText(line, contentX, cursorY)
+    cursorY += layout.toLineHeight
+  }
+
+  if (layout.wishLines.length > 0) {
+    cursorY += layout.gapAfterTo
+    ctx.fillStyle = palette.body
+    ctx.font = `400 ${layout.wishFontSize}px ${SANS_FONT}`
+    for (const line of layout.wishLines) {
+      if (line.length > 0) {
+        ctx.fillText(line, contentX, cursorY)
+      }
+      cursorY += layout.wishLineHeight
+    }
+  }
+
+  if (layout.fromLines.length > 0) {
+    cursorY += layout.gapBeforeFrom
+    ctx.textAlign = 'right'
+    ctx.fillStyle = palette.signature
+    ctx.font = `400 ${layout.fromFontSize}px ${SERIF_FONT}`
+    for (const line of layout.fromLines) {
+      ctx.fillText(line, contentX + contentWidth, cursorY)
+      cursorY += layout.fromLineHeight
+    }
+  }
+
+  ctx.restore()
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = palette.footer
+  ctx.font = `500 20px ${SANS_FONT}`
+  ctx.fillText('Merry Wish Card', centerX, cardY + cardH - 58)
+}
+
+export async function downloadCardPng(card: CardInput): Promise<void> {
+  if (typeof document === 'undefined') {
+    throw new Error('Document unavailable')
+  }
+
+  try {
+    await document.fonts?.ready
+  } catch {
+    // Font readiness failure shouldn't prevent drawing with fallback system fonts.
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = CARD_WIDTH
+  canvas.height = CARD_HEIGHT
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('2D context unavailable')
+  }
+
+  drawCardToCanvas(ctx, card)
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => {
+      if (result) {
+        resolve(result)
+      } else {
+        reject(new Error('toBlob returned null'))
+      }
+    }, 'image/png')
+  })
+
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = EXPORT_FILENAME
+  document.body.appendChild(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  }
+}

@@ -1,38 +1,89 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CardForm } from './components/CardForm'
 import { CardPreview } from './components/CardPreview'
-import { buildShareUrl, parseHash, shareHashStatus, type CardData } from './lib/shareLink'
+import { downloadCardPng, EXPORT_ERROR_MESSAGE } from './lib/exportPng'
+import {
+  buildShareUrl,
+  MAX_FROM_LENGTH,
+  MAX_TO_LENGTH,
+  MAX_WISH_LENGTH,
+  parseHashResult,
+  type CardData,
+  type CardInput,
+  type DecodeError,
+} from './lib/shareLink'
+import { DEFAULT_THEME, resolveTheme, type ThemeId } from './lib/themes'
 import './App.css'
 
 const EMPTY = { to: '', wish: '', from: '' }
 
-function draftCard(to: string, wish: string, from: string): CardData | null {
+function errorReason(error: DecodeError): string {
+  switch (error) {
+    case 'empty':
+      return 'The link is missing its card data.'
+    case 'too_long':
+      return 'This card link is too long to open.'
+    case 'bad_encoding':
+      return 'This card link looks incomplete or corrupted. Ask the sender to copy it again.'
+    case 'bad_json':
+      return 'This card link could not be read. Ask the sender to copy it again.'
+    case 'bad_version':
+      return 'This card was created with an unsupported link version.'
+    case 'missing_field':
+      return 'This card is missing a recipient or a wish.'
+    case 'field_too_long':
+      return 'Some text in this card exceeds the allowed length.'
+    case 'bad_field':
+      return 'Part of this card link is not valid.'
+  }
+}
+
+function draftCard(to: string, wish: string, from: string, theme: ThemeId): CardData | null {
+  if (
+    to.length > MAX_TO_LENGTH ||
+    wish.length > MAX_WISH_LENGTH ||
+    from.length > MAX_FROM_LENGTH
+  ) {
+    return null
+  }
   const t = to.trim()
   const w = wish.trim()
   const f = from.trim()
   if (t.length === 0 || w.length === 0) return null
-  return f.length > 0 ? { v: 1, t, w, f } : { v: 1, t, w }
+  return f.length > 0 ? { v: 1, t, w, f, th: theme } : { v: 1, t, w, th: theme }
 }
 
 export function App() {
   const [to, setTo] = useState('')
   const [wish, setWish] = useState('')
   const [from, setFrom] = useState('')
+  const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME)
   const [viewCard, setViewCard] = useState<CardData | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [hashError, setHashError] = useState<DecodeError | null>(null)
   const [copied, setCopied] = useState(false)
   const [showLinkFallback, setShowLinkFallback] = useState(false)
+  const [exportingPng, setExportingPng] = useState(false)
+  const [pngError, setPngError] = useState<string | null>(null)
+  const [formKey, setFormKey] = useState(0)
 
   useEffect(() => {
     const syncFromHash = () => {
-      const status = shareHashStatus(window.location.hash)
-      if (status === 'valid') {
-        setViewCard(parseHash(window.location.hash))
-        setNotice(null)
+      const result = parseHashResult(window.location.hash)
+      if (result.status === 'valid') {
+        setViewCard(result.card)
+        setHashError(null)
+        setPngError(null)
+        return
+      }
+      if (result.status === 'invalid') {
+        setViewCard(null)
+        setHashError(result.error)
+        setPngError(null)
         return
       }
       setViewCard(null)
-      setNotice(status === 'invalid' ? 'That link could not be read. You can create a new card.' : null)
+      setHashError(null)
+      setPngError(null)
     }
     syncFromHash()
     window.addEventListener('hashchange', syncFromHash)
@@ -45,7 +96,7 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const draft = useMemo(() => draftCard(to, wish, from), [to, wish, from])
+  const draft = useMemo(() => draftCard(to, wish, from, theme), [to, wish, from, theme])
   const shareUrl = draft ? buildShareUrl(draft, window.location.href) : null
   const tooLong = draft !== null && shareUrl === null
 
@@ -54,7 +105,15 @@ export function App() {
       setter(value)
       setCopied(false)
       setShowLinkFallback(false)
+      setPngError(null)
     }
+  }
+
+  function handleThemeChange(nextTheme: ThemeId) {
+    setTheme(nextTheme)
+    setCopied(false)
+    setShowLinkFallback(false)
+    setPngError(null)
   }
 
   async function copyLink() {
@@ -70,52 +129,107 @@ export function App() {
     }
   }
 
+  async function handleDownloadPng(card: CardInput) {
+    setExportingPng(true)
+    setPngError(null)
+    try {
+      await downloadCardPng(card)
+    } catch {
+      setPngError(EXPORT_ERROR_MESSAGE)
+    } finally {
+      setExportingPng(false)
+    }
+  }
+
   function createOwn() {
     setTo(EMPTY.to)
     setWish(EMPTY.wish)
     setFrom(EMPTY.from)
+    setTheme(DEFAULT_THEME)
     setViewCard(null)
-    setNotice(null)
+    setHashError(null)
     setCopied(false)
     setShowLinkFallback(false)
+    setPngError(null)
+    setFormKey((prev) => prev + 1)
     const next = `${window.location.pathname}${window.location.search}`
     window.history.replaceState(null, '', next)
   }
+
+  const heading = hashError
+    ? "This card couldn't be opened"
+    : viewCard
+      ? 'A card for you'
+      : 'Send a Christmas wish'
 
   return (
     <div className="page">
       <header className="masthead">
         <p className="brand">Merry Wish Card</p>
-        <h1>{viewCard ? 'A card for you' : 'Send a Christmas wish'}</h1>
+        <h1>{heading}</h1>
       </header>
-      {notice ? (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      ) : null}
-      {viewCard ? (
-        <section className="view">
-          <CardPreview to={viewCard.t} wish={viewCard.w} from={viewCard.f} />
-          <button type="button" className="text-btn" onClick={createOwn}>
-            Create your own
+      {hashError ? (
+        <section className="error-panel">
+          <p className="error-reason" role="alert">
+            {errorReason(hashError)}
+          </p>
+          <button type="button" className="copy-btn" onClick={createOwn}>
+            Create a new card
           </button>
+        </section>
+      ) : viewCard ? (
+        <section className="view">
+          <CardPreview
+            to={viewCard.t}
+            wish={viewCard.w}
+            from={viewCard.f}
+            theme={resolveTheme(viewCard.th)}
+          />
+          <div className="view-actions">
+            <button
+              type="button"
+              className="download-btn"
+              disabled={exportingPng}
+              aria-busy={exportingPng}
+              onClick={() => void handleDownloadPng(viewCard)}
+            >
+              {exportingPng ? 'Saving PNG...' : 'Download PNG'}
+            </button>
+            <button type="button" className="text-btn" onClick={createOwn}>
+              Create your own
+            </button>
+          </div>
+          {pngError ? (
+            <p className="field-error" role="alert">
+              {pngError}
+            </p>
+          ) : null}
         </section>
       ) : (
         <div className="composer">
           <CardForm
+            key={formKey}
             to={to}
             wish={wish}
             from={from}
+            theme={theme}
             onToChange={updateField(setTo)}
             onWishChange={updateField(setWish)}
             onFromChange={updateField(setFrom)}
+            onThemeChange={handleThemeChange}
             shareUrl={shareUrl}
+            canDownload={draft !== null}
             tooLong={tooLong}
             copied={copied}
             showLinkFallback={showLinkFallback}
+            exportingPng={exportingPng}
+            pngError={pngError}
             onCopy={() => void copyLink()}
+            onDownloadPng={() => {
+              if (draft) void handleDownloadPng(draft)
+            }}
           />
-          <CardPreview to={to} wish={wish} from={from} />
+          <CardPreview to={to} wish={wish} from={from} theme={theme} />
         </div>
       )}
     </div>
