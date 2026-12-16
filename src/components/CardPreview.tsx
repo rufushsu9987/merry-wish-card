@@ -1,17 +1,21 @@
+import { DEFAULT_THEME, type ThemeId } from '../lib/themes'
+
 export interface CardPreviewProps {
   to: string
   wish: string
   from?: string
+  theme?: ThemeId
 }
 
-export function CardPreview({ to, wish, from }: CardPreviewProps) {
+export function CardPreview({ to, wish, from, theme = DEFAULT_THEME }: CardPreviewProps) {
   const recipient = to.trim()
   const message = wish.trim()
   const sender = from?.trim() ?? ''
   const isEmpty = recipient.length === 0 && message.length === 0 && sender.length === 0
+  const classes = isEmpty ? `card theme-${theme} card-empty` : `card theme-${theme}`
 
   return (
-    <article className={isEmpty ? 'card card-empty' : 'card'} aria-label="Christmas card preview">
+    <article className={classes} aria-label="Christmas card preview">
       <p className="card-kicker">
         <span aria-hidden="true">❄</span>
         Merry Christmas
