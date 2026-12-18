@@ -282,25 +282,74 @@ button:focus-visible {
 }
 
 .card {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  margin-inline: auto;
   min-width: 0;
-  padding: 28px 22px 22px;
-  border: 1px solid #e4c98a;
-  border-radius: 18px;
-  background: linear-gradient(180deg, #fffaf3 0%, #f4e7d2 100%);
+  min-height: 0;
+  flex-shrink: 0;
+  aspect-ratio: 3 / 4;
+  container-type: inline-size;
+  overflow: hidden;
+  border: 0;
+  border-radius: 16px;
+  background-color: #f4e7d2;
+  background-image:
+    url('/themes/classic.webp'),
+    linear-gradient(180deg, #fffaf3 0%, #f4e7d2 100%);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
   color: #2c2118;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 25%);
+  box-shadow: 0 18px 44px rgb(0 0 0 / 34%);
   overflow-wrap: anywhere;
+  --card-fit-scale: 1;
+}
+
+.card-inner {
+  position: absolute;
+  inset: 30cqi 23cqi;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  --card-kicker-size: clamp(0.62rem, 2.5cqi, 0.74rem);
+  --card-kicker-gap: 12px;
+  --card-to-size: clamp(1.15rem, 6cqi, 1.65rem);
+  --card-to-gap: 10px;
+  --card-to-lh: 1.2;
+  --card-wish-size: clamp(0.84rem, 3.6cqi, 1rem);
+  --card-wish-lh: 1.48;
+  --card-from-size: clamp(0.84rem, 3.6cqi, 1rem);
+  --card-from-gap: 14px;
+}
+
+.card-inner[data-overflow="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+}
+
+.card-content {
+  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  margin-block: auto;
 }
 
 .card-kicker {
   display: flex;
   justify-content: center;
-  gap: 8px;
-  margin: 0 0 14px;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--card-fit-scale));
+  margin: 0 0 calc(var(--card-kicker-gap) * var(--card-fit-scale));
   color: #9f1d1d;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  font-size: 0.75rem;
+  text-align: center;
+  font-size: max(0.25rem, calc(var(--card-kicker-size) * var(--card-fit-scale)));
+  line-height: calc(1.1 + 0.15 * var(--card-fit-scale));
 }
 
 .card-to,
@@ -310,45 +359,73 @@ button:focus-visible {
 }
 
 .card-to {
-  margin: 0 0 12px;
+  margin: 0 0 calc(var(--card-to-gap) * var(--card-fit-scale));
   font-family: Palatino, "Palatino Linotype", Georgia, serif;
-  font-size: clamp(1.5rem, 5vw, 2rem);
+  font-size: max(0.32rem, calc(var(--card-to-size) * var(--card-fit-scale)));
   font-weight: 600;
-  line-height: 1.2;
+  line-height: calc(1.08 + (var(--card-to-lh) - 1.08) * var(--card-fit-scale));
 }
 
 .card-empty .card-to,
 .card-wish.is-placeholder {
-  color: #7a6c5c;
+  color: #6e5f4f;
 }
 
 .card-wish {
   margin: 0;
   white-space: pre-wrap;
-  font-size: 1.05rem;
-  line-height: 1.5;
+  font-size: max(0.25rem, calc(var(--card-wish-size) * var(--card-fit-scale)));
+  line-height: calc(1.12 + (var(--card-wish-lh) - 1.12) * var(--card-fit-scale));
+  column-count: var(--card-wish-columns, auto);
+  column-gap: var(--card-wish-column-gap, normal);
 }
 
 .card-from {
-  margin: 18px 0 0;
+  margin: calc(var(--card-from-gap) * var(--card-fit-scale)) 0 0;
   text-align: right;
   font-family: Palatino, "Palatino Linotype", Georgia, serif;
-  font-size: 1.05rem;
+  font-size: max(0.25rem, calc(var(--card-from-size) * var(--card-fit-scale)));
+  line-height: calc(1.1 + 0.15 * var(--card-fit-scale));
+}
+
+.card.card-long .card-inner {
+  --card-kicker-size: clamp(0.58rem, 2.2cqi, 0.68rem);
+  --card-kicker-gap: 8px;
+  --card-to-size: clamp(1rem, 4.8cqi, 1.35rem);
+  --card-to-gap: 8px;
+  --card-wish-size: clamp(0.76rem, 3.1cqi, 0.88rem);
+  --card-wish-lh: 1.4;
+  --card-from-size: clamp(0.76rem, 3.1cqi, 0.88rem);
+  --card-from-gap: 10px;
+}
+
+.card.card-dense .card-inner {
+  inset-block: 33cqi;
+  --card-kicker-size: clamp(0.55rem, 2cqi, 0.62rem);
+  --card-kicker-gap: 6px;
+  --card-to-size: clamp(0.92rem, 4cqi, 1.15rem);
+  --card-to-gap: 6px;
+  --card-wish-size: clamp(0.72rem, 2.7cqi, 0.8rem);
+  --card-wish-lh: 1.32;
+  --card-from-size: clamp(0.72rem, 2.7cqi, 0.8rem);
+  --card-from-gap: 8px;
 }
 
 .card.theme-snow {
-  border-color: #9ec5e6;
-  background: linear-gradient(180deg, #f7fbff 0%, #e4f1fb 100%);
+  background-color: #e4f1fb;
+  background-image:
+    url('/themes/snow.webp'),
+    linear-gradient(180deg, #f7fbff 0%, #e4f1fb 100%);
   color: #102a43;
 }
 
 .card.theme-snow .card-kicker,
 .card.theme-snow .card-from {
-  color: #1e5f8c;
+  color: #1a5580;
 }
 
 .card.theme-snow .card-wish {
-  color: #1d3b53;
+  color: #1b3850;
 }
 
 .card.theme-snow.card-empty .card-to,
@@ -357,23 +434,25 @@ button:focus-visible {
 }
 
 .card.theme-gold {
-  border-color: #d9b25f;
-  background: linear-gradient(180deg, #13223b 0%, #0b1426 100%);
-  color: #fdf4dc;
+  background-color: #0b1426;
+  background-image:
+    url('/themes/gold.webp'),
+    linear-gradient(180deg, #13223b 0%, #0b1426 100%);
+  color: #fff8e7;
 }
 
 .card.theme-gold .card-kicker,
 .card.theme-gold .card-from {
-  color: #f0cf7b;
+  color: #f3d483;
 }
 
 .card.theme-gold .card-wish {
-  color: #ebe3cf;
+  color: #f0e9d8;
 }
 
 .card.theme-gold.card-empty .card-to,
 .card.theme-gold .card-wish.is-placeholder {
-  color: #9aa8bf;
+  color: #a7b6cc;
 }
 
 .view {

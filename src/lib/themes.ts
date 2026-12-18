@@ -85,3 +85,7 @@ export function resolveTheme(value?: string): ThemeId {
 export function getThemePalette(theme: ThemeId): ThemePalette {
   return THEME_PALETTES[theme]
 }
+
+export function getThemeImageUrl(theme: ThemeId): string {
+  return `/themes/${theme}.webp`
+}
