@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildReplyHash,
   buildShareUrl,
   decodeCard,
   decodeCardResult,
+  deriveReplyPrefill,
   encodeCard,
+  MAX_FROM_LENGTH,
+  MAX_TO_LENGTH,
   parseHash,
   parseHashResult,
+  parseRouteHash,
   shareHashStatus,
   type CardData,
 } from './shareLink'
@@ -239,5 +244,142 @@ describe('parseHash, parseHashResult, and buildShareUrl', () => {
     expect(shareHashStatus('#c')).toBe('invalid')
     expect(shareHashStatus('#c=***')).toBe('invalid')
     expect(shareHashStatus(hash)).toBe('valid')
+  })
+})
+
+describe('deriveReplyPrefill', () => {
+  it('swaps sender and recipient, keeps theme, and clears wish', () => {
+    const prefill = deriveReplyPrefill({
+      v: 1,
+      t: '  Alex  ',
+      w: 'Warm wishes!',
+      f: '  Sam  ',
+      th: 'snow',
+    })
+    expect(prefill).toEqual({
+      to: 'Sam',
+      wish: '',
+      from: 'Alex',
+      theme: 'snow',
+      replyingTo: 'Sam',
+    })
+  })
+
+  it('handles missing or whitespace-only sender and defaults omitted theme to classic', () => {
+    expect(
+      deriveReplyPrefill({
+        v: 1,
+        t: 'Alex',
+        w: 'Warm wishes!',
+      }),
+    ).toEqual({
+      to: '',
+      wish: '',
+      from: 'Alex',
+      theme: 'classic',
+      replyingTo: null,
+    })
+
+    expect(
+      deriveReplyPrefill({
+        v: 1,
+        t: 'Alex',
+        w: 'Warm wishes!',
+        f: '   ',
+        th: 'gold',
+      }),
+    ).toEqual({
+      to: '',
+      wish: '',
+      from: 'Alex',
+      theme: 'gold',
+      replyingTo: null,
+    })
+  })
+
+  it('preserves CJK/emoji and clamps long names without splitting surrogate pairs', () => {
+    expect(
+      deriveReplyPrefill({
+        v: 1,
+        t: '小明🎄',
+        w: '圣诞快乐',
+        f: '李华✨',
+        th: 'gold',
+      }),
+    ).toEqual({
+      to: '李华✨',
+      wish: '',
+      from: '小明🎄',
+      theme: 'gold',
+      replyingTo: '李华✨',
+    })
+
+    const longWithTrailingEmoji = `${'a'.repeat(MAX_TO_LENGTH - 1)}🎄`
+    const longRecipientWithEmoji = `${'b'.repeat(MAX_FROM_LENGTH - 1)}🎅`
+    const prefill = deriveReplyPrefill({
+      v: 1,
+      t: longRecipientWithEmoji,
+      w: 'Hi',
+      f: longWithTrailingEmoji,
+    })
+    expect(prefill.to).toBe('a'.repeat(MAX_TO_LENGTH - 1))
+    expect(prefill.from).toBe('b'.repeat(MAX_FROM_LENGTH - 1))
+    expect(prefill.to.length).toBeLessThanOrEqual(MAX_TO_LENGTH)
+    expect(prefill.from.length).toBeLessThanOrEqual(MAX_FROM_LENGTH)
+  })
+})
+
+describe('parseRouteHash and buildReplyHash', () => {
+  it('parses view, reply, compose, and invalid hashes', () => {
+    const card: CardData = { v: 1, t: 'Alex', w: 'Merry Christmas!', f: 'Sam', th: 'snow' }
+    const shareUrl = buildShareUrl(card, 'https://cards.example/')
+    expect(shareUrl).not.toBeNull()
+    const viewHash = new URL(shareUrl ?? '').hash
+    expect(parseRouteHash(viewHash)).toEqual({ mode: 'view', card })
+
+    const replyHash = buildReplyHash(card)
+    expect(replyHash).toMatch(/^#reply=[A-Za-z0-9_-]+$/)
+    expect(parseRouteHash(replyHash ?? '')).toEqual({ mode: 'reply', card })
+
+    expect(parseRouteHash('')).toEqual({ mode: 'compose' })
+    expect(parseRouteHash('#')).toEqual({ mode: 'compose' })
+    expect(parseRouteHash('#theme=snow')).toEqual({ mode: 'compose' })
+
+    expect(parseRouteHash('#c=')).toEqual({ mode: 'invalid', error: 'empty' })
+    expect(parseRouteHash('#c')).toEqual({ mode: 'invalid', error: 'empty' })
+    expect(parseRouteHash('#c=***')).toEqual({ mode: 'invalid', error: 'bad_encoding' })
+
+    expect(parseRouteHash('#reply=')).toEqual({ mode: 'invalid', error: 'empty' })
+    expect(parseRouteHash('#reply')).toEqual({ mode: 'invalid', error: 'empty' })
+    expect(parseRouteHash('#reply=***')).toEqual({ mode: 'invalid', error: 'bad_encoding' })
+    expect(parseRouteHash(`#reply=${'a'.repeat(1501)}`)).toEqual({
+      mode: 'invalid',
+      error: 'too_long',
+    })
+    const missingFieldsPayload = base64Url(
+      new TextEncoder().encode(JSON.stringify({ v: 1, t: 'Alex' })),
+    )
+    expect(parseRouteHash(`#reply=${missingFieldsPayload}`)).toEqual({
+      mode: 'invalid',
+      error: 'missing_field',
+    })
+  })
+
+  it('prioritizes #c= when both c and reply are present and outputs standard #c= share links from reply URLs', () => {
+    const viewCard: CardData = { v: 1, t: 'Alex', w: 'Original wish', th: 'classic' }
+    const replyCard: CardData = { v: 1, t: 'Sam', w: 'Other wish', th: 'gold' }
+    const combinedHash = `#c=${encodeCard(viewCard)}&reply=${encodeCard(replyCard)}`
+    expect(parseRouteHash(combinedHash)).toEqual({ mode: 'view', card: viewCard })
+
+    const nextShareUrl = buildShareUrl(
+      { t: 'Sam', w: 'Thanks!', f: 'Alex', th: 'gold' },
+      'https://cards.example/#reply=abc',
+    )
+    expect(nextShareUrl).toMatch(/^https:\/\/cards\.example\/#c=[A-Za-z0-9_-]+$/)
+  })
+
+  it('returns null from buildReplyHash when payload exceeds MAX_PAYLOAD_LENGTH', () => {
+    const oversized = { t: '你'.repeat(60), w: '你'.repeat(280), f: '你'.repeat(60) }
+    expect(buildReplyHash(oversized)).toBeNull()
   })
 })

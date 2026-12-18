@@ -1,4 +1,4 @@
-import { DEFAULT_THEME, isThemeId, type ThemeId } from './themes'
+import { DEFAULT_THEME, isThemeId, resolveTheme, type ThemeId } from './themes'
 
 export interface CardData {
   v: 1
@@ -33,6 +33,20 @@ export type HashResult =
   | { status: 'absent' }
   | { status: 'valid'; card: CardData }
   | { status: 'invalid'; error: DecodeError }
+
+export type RouteHashResult =
+  | { mode: 'compose' }
+  | { mode: 'view'; card: CardData }
+  | { mode: 'reply'; card: CardData }
+  | { mode: 'invalid'; error: DecodeError }
+
+export interface ReplyPrefill {
+  to: string
+  wish: string
+  from: string
+  theme: ThemeId
+  replyingTo: string | null
+}
 
 export const MAX_PAYLOAD_LENGTH = 1500
 export const MAX_TO_LENGTH = 60
@@ -96,6 +110,58 @@ export function buildShareUrl(input: CardInput, pageUrl: string): string | null 
   if (payload.length > MAX_PAYLOAD_LENGTH) return null
   const hashless = pageUrl.split('#')[0]
   return `${hashless}#c=${payload}`
+}
+
+export function buildReplyHash(input: CardInput): string | null {
+  const payload = encodeCard(input)
+  if (payload.length > MAX_PAYLOAD_LENGTH) return null
+  return `#reply=${payload}`
+}
+
+export function parseRouteHash(hash: string): RouteHashResult {
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash
+  if (raw.length === 0) return { mode: 'compose' }
+  const params = new URLSearchParams(raw)
+
+  if (params.has('c')) {
+    const result = decodeCardResult(params.get('c') ?? '')
+    return result.ok
+      ? { mode: 'view', card: result.card }
+      : { mode: 'invalid', error: result.error }
+  }
+
+  if (params.has('reply')) {
+    const result = decodeCardResult(params.get('reply') ?? '')
+    return result.ok
+      ? { mode: 'reply', card: result.card }
+      : { mode: 'invalid', error: result.error }
+  }
+
+  return { mode: 'compose' }
+}
+
+export function deriveReplyPrefill(card: CardData): ReplyPrefill {
+  const originalSender = card.f?.trim() ?? ''
+  const originalRecipient = card.t.trim()
+  const to = clampLength(originalSender, MAX_TO_LENGTH)
+  const from = clampLength(originalRecipient, MAX_FROM_LENGTH)
+  return {
+    to,
+    wish: '',
+    from,
+    theme: resolveTheme(card.th),
+    replyingTo: to.length > 0 ? to : null,
+  }
+}
+
+function clampLength(value: string, max: number): string {
+  if (value.length <= max) return value
+  const sliced = value.slice(0, max)
+  const lastCode = sliced.charCodeAt(sliced.length - 1)
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    return sliced.slice(0, -1)
+  }
+  return sliced
 }
 
 function hashPayload(hash: string): string | null {

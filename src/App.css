@@ -50,6 +50,22 @@ textarea {
   margin-bottom: 20px;
 }
 
+.reply-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+
+.reply-context-text {
+  margin: 0;
+  color: #e7dccb;
+  font-size: 0.94rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .brand {
   margin: 0 0 6px;
   letter-spacing: 0.14em;

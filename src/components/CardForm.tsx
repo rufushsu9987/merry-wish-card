@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MAX_FROM_LENGTH, MAX_TO_LENGTH, MAX_WISH_LENGTH } from '../lib/shareLink'
 import { THEMES, type ThemeId } from '../lib/themes'
 
@@ -20,6 +20,7 @@ export interface CardFormProps {
   pngError: string | null
   onCopy: () => void
   onDownloadPng: () => void
+  isReply?: boolean
 }
 
 export function CardForm({
@@ -40,12 +41,19 @@ export function CardForm({
   pngError,
   onCopy,
   onDownloadPng,
+  isReply = false,
 }: CardFormProps) {
   const [touched, setTouched] = useState({ to: false, wish: false })
   const [attempted, setAttempted] = useState(false)
   const toRef = useRef<HTMLInputElement>(null)
   const wishRef = useRef<HTMLTextAreaElement>(null)
   const fromRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (isReply) {
+      wishRef.current?.focus()
+    }
+  }, [isReply])
 
   const toOver = to.length > MAX_TO_LENGTH
   const wishOver = wish.length > MAX_WISH_LENGTH
@@ -126,7 +134,7 @@ export function CardForm({
             name="to"
             value={to}
             autoComplete="off"
-            placeholder="Recipient"
+            placeholder={isReply ? 'Who sent you this card?' : 'Recipient'}
             aria-invalid={Boolean(toError)}
             aria-describedby={toError ? 'error-to' : undefined}
             onBlur={() => setTouched((prev) => ({ ...prev, to: true }))}
@@ -152,7 +160,7 @@ export function CardForm({
             name="wish"
             value={wish}
             rows={5}
-            placeholder="A Christmas wish"
+            placeholder={isReply ? 'Write your Christmas wish back' : 'A Christmas wish'}
             aria-invalid={Boolean(wishError)}
             aria-describedby={wishError ? 'error-wish' : undefined}
             onBlur={() => setTouched((prev) => ({ ...prev, wish: true }))}
