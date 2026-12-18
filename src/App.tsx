@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CardForm } from './components/CardForm'
 import { CardPreview } from './components/CardPreview'
 import { downloadCardPng, EXPORT_ERROR_MESSAGE } from './lib/exportPng'
 import {
+  buildReplyHash,
   buildShareUrl,
+  deriveReplyPrefill,
   MAX_FROM_LENGTH,
   MAX_TO_LENGTH,
   MAX_WISH_LENGTH,
-  parseHashResult,
+  parseRouteHash,
   type CardData,
   type CardInput,
   type DecodeError,
@@ -59,35 +61,76 @@ export function App() {
   const [from, setFrom] = useState('')
   const [theme, setTheme] = useState<ThemeId>(DEFAULT_THEME)
   const [viewCard, setViewCard] = useState<CardData | null>(null)
+  const [replyCard, setReplyCard] = useState<CardData | null>(null)
   const [hashError, setHashError] = useState<DecodeError | null>(null)
   const [copied, setCopied] = useState(false)
   const [showLinkFallback, setShowLinkFallback] = useState(false)
   const [exportingPng, setExportingPng] = useState(false)
   const [pngError, setPngError] = useState<string | null>(null)
   const [formKey, setFormKey] = useState(0)
+  const appliedHashRef = useRef<string | null>(null)
+  const hasReplyFormStateRef = useRef(false)
 
   useEffect(() => {
     const syncFromHash = () => {
-      const result = parseHashResult(window.location.hash)
-      if (result.status === 'valid') {
+      const currentHash = window.location.hash
+      if (appliedHashRef.current === currentHash) return
+      appliedHashRef.current = currentHash
+
+      const result = parseRouteHash(currentHash)
+
+      if (result.mode === 'view') {
         setViewCard(result.card)
+        setReplyCard(null)
         setHashError(null)
         setPngError(null)
         return
       }
-      if (result.status === 'invalid') {
+      if (result.mode === 'reply') {
+        const prefill = deriveReplyPrefill(result.card)
+        hasReplyFormStateRef.current = true
+        setTo(prefill.to)
+        setWish(prefill.wish)
+        setFrom(prefill.from)
+        setTheme(prefill.theme)
         setViewCard(null)
+        setReplyCard(result.card)
+        setHashError(null)
+        setCopied(false)
+        setShowLinkFallback(false)
+        setPngError(null)
+        setFormKey((prev) => prev + 1)
+        return
+      }
+      if (result.mode === 'invalid') {
+        setViewCard(null)
+        setReplyCard(null)
         setHashError(result.error)
         setPngError(null)
         return
       }
       setViewCard(null)
+      setReplyCard(null)
       setHashError(null)
       setPngError(null)
+      if (hasReplyFormStateRef.current) {
+        hasReplyFormStateRef.current = false
+        setTo(EMPTY.to)
+        setWish(EMPTY.wish)
+        setFrom(EMPTY.from)
+        setTheme(DEFAULT_THEME)
+        setCopied(false)
+        setShowLinkFallback(false)
+        setFormKey((prev) => prev + 1)
+      }
     }
     syncFromHash()
     window.addEventListener('hashchange', syncFromHash)
-    return () => window.removeEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
   }, [])
 
   useEffect(() => {
@@ -141,32 +184,64 @@ export function App() {
     }
   }
 
+  function startReply(card: CardData) {
+    const replyHash = buildReplyHash(card)
+    if (!replyHash) return
+    window.location.hash = replyHash
+  }
+
   function createOwn() {
     setTo(EMPTY.to)
     setWish(EMPTY.wish)
     setFrom(EMPTY.from)
     setTheme(DEFAULT_THEME)
     setViewCard(null)
+    setReplyCard(null)
     setHashError(null)
     setCopied(false)
     setShowLinkFallback(false)
     setPngError(null)
     setFormKey((prev) => prev + 1)
+    appliedHashRef.current = ''
+    hasReplyFormStateRef.current = false
     const next = `${window.location.pathname}${window.location.search}`
-    window.history.replaceState(null, '', next)
+    if (window.location.hash) {
+      window.history.pushState(null, '', next)
+    } else {
+      window.history.replaceState(null, '', next)
+    }
   }
+
+  const replyPrefill = useMemo(
+    () => (replyCard ? deriveReplyPrefill(replyCard) : null),
+    [replyCard],
+  )
 
   const heading = hashError
     ? "This card couldn't be opened"
     : viewCard
       ? 'A card for you'
-      : 'Send a Christmas wish'
+      : replyPrefill
+        ? 'Send a wish back'
+        : 'Send a Christmas wish'
 
   return (
     <div className="page">
       <header className="masthead">
         <p className="brand">Merry Wish Card</p>
         <h1>{heading}</h1>
+        {!hashError && !viewCard && replyPrefill ? (
+          <div className="reply-context">
+            <p className="reply-context-text">
+              {replyPrefill.replyingTo
+                ? `Replying to ${replyPrefill.replyingTo}`
+                : 'Replying to this card'}
+            </p>
+            <button type="button" className="text-btn" onClick={createOwn}>
+              Create your own
+            </button>
+          </div>
+        ) : null}
       </header>
       {hashError ? (
         <section className="error-panel">
@@ -186,6 +261,13 @@ export function App() {
             theme={resolveTheme(viewCard.th)}
           />
           <div className="view-actions">
+            <button
+              type="button"
+              className="copy-btn"
+              onClick={() => startReply(viewCard)}
+            >
+              Send one back
+            </button>
             <button
               type="button"
               className="download-btn"
@@ -228,6 +310,7 @@ export function App() {
             onDownloadPng={() => {
               if (draft) void handleDownloadPng(draft)
             }}
+            isReply={replyPrefill !== null}
           />
           <CardPreview to={to} wish={wish} from={from} theme={theme} />
         </div>
