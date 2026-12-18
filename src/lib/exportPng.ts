@@ -1,3 +1,9 @@
+import {
+  countLines,
+  getCandidateWishColumns,
+  getWishColumnGap,
+  MIN_COLUMN_WIDTH_EM,
+} from './cardFit'
 import type { CardInput } from './shareLink'
 import { getThemeImageUrl, getThemePalette, resolveTheme } from './themes'
 
@@ -37,6 +43,10 @@ const LAYOUT_STEPS: readonly LayoutStep[] = [
   { scale: 0.4, toLineRatio: 1.16, wishLineRatio: 1.32, fromLineRatio: 1.2, gapScale: 0.8 },
   { scale: 0.4, toLineRatio: 1.12, wishLineRatio: 1.18, fromLineRatio: 1.15, gapScale: 0.65 },
 ]
+
+const MULTI_COLUMN_SCALES = [
+  1, 0.92, 0.85, 0.78, 0.72, 0.66, 0.6, 0.55, 0.5, 0.45, 0.4, 0.36, 0.32, 0.28, 0.24, 0.2,
+] as const
 
 function splitGraphemes(value: string): string[] {
   if (GRAPHEME_SEGMENTER) {
@@ -176,6 +186,10 @@ export interface CardTextLayout {
   wishFontSize: number
   wishLineHeight: number
   wishLines: string[]
+  wishColumns: string[][]
+  wishColumnCount: number
+  wishColumnWidth: number
+  wishColumnGap: number
   fromFontSize: number
   fromLineHeight: number
   fromLines: string[]
@@ -185,11 +199,23 @@ export interface CardTextLayout {
   truncated: boolean
 }
 
+function splitIntoColumns(lines: readonly string[], columnCount: number): string[][] {
+  if (lines.length === 0) return []
+  if (columnCount <= 1) return [[...lines]]
+  const count = Math.min(columnCount, lines.length)
+  const rowsPerColumn = Math.ceil(lines.length / count)
+  const columns: string[][] = []
+  for (let i = 0; i < lines.length; i += rowsPerColumn) {
+    columns.push(lines.slice(i, i + rowsPerColumn))
+  }
+  return columns
+}
+
 function computeTotalHeight(
   toLines: readonly string[],
   toLineHeight: number,
   gapAfterTo: number,
-  wishLines: readonly string[],
+  wishRowCount: number,
   wishLineHeight: number,
   fromLines: readonly string[],
   fromLineHeight: number,
@@ -197,7 +223,7 @@ function computeTotalHeight(
 ): number {
   return (
     toLines.length * toLineHeight +
-    (wishLines.length > 0 ? gapAfterTo + wishLines.length * wishLineHeight : 0) +
+    (wishRowCount > 0 ? gapAfterTo + wishRowCount * wishLineHeight : 0) +
     (fromLines.length > 0 ? gapBeforeFrom + fromLines.length * fromLineHeight : 0)
   )
 }
@@ -225,6 +251,7 @@ export function layoutCardText({
 }: CardLayoutInput): CardTextLayout {
   let chosen: Omit<CardTextLayout, 'truncated'> | null = null
 
+  // Phase 1: preserve exact single-column layout for normal/medium/poem wishes.
   for (const step of LAYOUT_STEPS) {
     const toFontSize = Math.round(56 * step.scale)
     const toLineHeight = Math.round(toFontSize * step.toLineRatio)
@@ -237,6 +264,7 @@ export function layoutCardText({
 
     const toLines = wrapText(to, contentWidth, (s) => measureWidth('to', toFontSize, s))
     const wishLines = wrapText(wish, contentWidth, (s) => measureWidth('wish', wishFontSize, s))
+    const wishColumns = wishLines.length > 0 ? [wishLines] : []
     const fromLines =
       from.length > 0
         ? wrapText(`From ${from}`, contentWidth, (s) => measureWidth('from', fromFontSize, s))
@@ -246,7 +274,7 @@ export function layoutCardText({
       toLines,
       toLineHeight,
       gapAfterTo,
-      wishLines,
+      wishLines.length,
       wishLineHeight,
       fromLines,
       fromLineHeight,
@@ -260,6 +288,10 @@ export function layoutCardText({
       wishFontSize,
       wishLineHeight,
       wishLines,
+      wishColumns,
+      wishColumnCount: 1,
+      wishColumnWidth: contentWidth,
+      wishColumnGap: 0,
       fromFontSize,
       fromLineHeight,
       fromLines,
@@ -273,12 +305,131 @@ export function layoutCardText({
     }
   }
 
+  // Phase 2: try multi-column wish flow and extended scale down to 0.2.
+  const buildColumnLayout = (
+    columns: number,
+    wishColumnWidth: number,
+    wishColumnGap: number,
+    scale: number,
+  ): Omit<CardTextLayout, 'truncated'> | null => {
+    const toFontSize = Math.max(6, Math.round(56 * scale))
+    const wishFontSize = Math.max(6, Math.round(38 * scale))
+    const fromFontSize = Math.max(6, Math.round(36 * scale))
+    if (columns > 1 && wishColumnWidth < wishFontSize * MIN_COLUMN_WIDTH_EM) {
+      return null
+    }
+
+    const toLineRatio = 1.1 + 0.12 * scale
+    const wishLineRatio = 1.14 + 0.24 * scale
+    const fromLineRatio = 1.12 + 0.16 * scale
+    const gapScale = 0.55 + 0.45 * scale
+    const toLineHeight = Math.max(toFontSize + 1, Math.round(toFontSize * toLineRatio))
+    const wishLineHeight = Math.max(wishFontSize + 1, Math.round(wishFontSize * wishLineRatio))
+    const fromLineHeight = Math.max(fromFontSize + 1, Math.round(fromFontSize * fromLineRatio))
+    const gapAfterTo = Math.round(32 * scale * gapScale)
+    const gapBeforeFrom = from.length > 0 ? Math.round(44 * scale * gapScale) : 0
+
+    const toLines = wrapText(to, contentWidth, (s) => measureWidth('to', toFontSize, s))
+    const wishLines = wrapText(wish, wishColumnWidth, (s) =>
+      measureWidth('wish', wishFontSize, s),
+    )
+    if (
+      columns > 1 &&
+      wishLines.some(
+        (line) => line.length > 0 && measureWidth('wish', wishFontSize, line) > wishColumnWidth + 0.5,
+      )
+    ) {
+      return null
+    }
+
+    const wishColumns = splitIntoColumns(wishLines, columns)
+    const wishRowCount =
+      wishColumns.length > 0 ? Math.max(...wishColumns.map((col) => col.length)) : 0
+    const fromLines =
+      from.length > 0
+        ? wrapText(`From ${from}`, contentWidth, (s) => measureWidth('from', fromFontSize, s))
+        : []
+
+    const totalHeight = computeTotalHeight(
+      toLines,
+      toLineHeight,
+      gapAfterTo,
+      wishRowCount,
+      wishLineHeight,
+      fromLines,
+      fromLineHeight,
+      gapBeforeFrom,
+    )
+    if (totalHeight > maxContentHeight) {
+      return null
+    }
+
+    return {
+      toFontSize,
+      toLineHeight,
+      toLines,
+      wishFontSize,
+      wishLineHeight,
+      wishLines,
+      wishColumns,
+      wishColumnCount: columns,
+      wishColumnWidth,
+      wishColumnGap,
+      fromFontSize,
+      fromLineHeight,
+      fromLines,
+      gapAfterTo,
+      gapBeforeFrom,
+      totalHeight,
+    }
+  }
+
+  let best: { scale: number; layout: Omit<CardTextLayout, 'truncated'> } | null = null
+  for (const columns of getCandidateWishColumns(countLines(wish))) {
+    const wishColumnGap = getWishColumnGap(columns, contentWidth)
+    const wishColumnWidth = (contentWidth - (columns - 1) * wishColumnGap) / columns
+    const eligibleScales = MULTI_COLUMN_SCALES.filter(
+      (scale) => !(columns === 1 && scale >= 0.4) && (!best || scale > best.scale),
+    )
+    if (eligibleScales.length === 0) {
+      continue
+    }
+    const minEligibleScale = eligibleScales[eligibleScales.length - 1]
+    const minLayout = buildColumnLayout(columns, wishColumnWidth, wishColumnGap, minEligibleScale)
+    if (!minLayout) {
+      continue
+    }
+
+    let matched = false
+    for (const scale of eligibleScales) {
+      if (scale === minEligibleScale) {
+        best = { scale, layout: minLayout }
+        matched = true
+        break
+      }
+      const layout = buildColumnLayout(columns, wishColumnWidth, wishColumnGap, scale)
+      if (layout) {
+        best = { scale, layout }
+        matched = true
+        break
+      }
+    }
+    if (matched && best && best.scale === MULTI_COLUMN_SCALES[0]) {
+      break
+    }
+  }
+
+  if (best) {
+    return { ...best.layout, truncated: false }
+  }
+
+  // Phase 3: defensive truncation fallback for impossible bounds / oversized inputs.
   const base = chosen!
   const fixedHeight = computeTotalHeight(
     base.toLines,
     base.toLineHeight,
     base.gapAfterTo,
-    [],
+    0,
     base.wishLineHeight,
     base.fromLines,
     base.fromLineHeight,
@@ -292,17 +443,27 @@ export function layoutCardText({
     const wishLines = trimLinesToFit(base.wishLines, maxWishLines, contentWidth, (s) =>
       measureWidth('wish', base.wishFontSize, s),
     )
+    const wishColumns = wishLines.length > 0 ? [wishLines] : []
     const totalHeight = computeTotalHeight(
       base.toLines,
       base.toLineHeight,
       base.gapAfterTo,
-      wishLines,
+      wishLines.length,
       base.wishLineHeight,
       base.fromLines,
       base.fromLineHeight,
       base.gapBeforeFrom,
     )
-    return { ...base, wishLines, totalHeight, truncated: true }
+    return {
+      ...base,
+      wishLines,
+      wishColumns,
+      wishColumnCount: 1,
+      wishColumnWidth: contentWidth,
+      wishColumnGap: 0,
+      totalHeight,
+      truncated: true,
+    }
   }
 
   // Fallback for extremely constrained heights: drop wish lines first, then trim from/to.
@@ -336,7 +497,7 @@ export function layoutCardText({
     toLines,
     base.toLineHeight,
     0,
-    [],
+    0,
     base.wishLineHeight,
     fromLines,
     base.fromLineHeight,
@@ -347,6 +508,10 @@ export function layoutCardText({
     ...base,
     toLines,
     wishLines: [],
+    wishColumns: [],
+    wishColumnCount: 1,
+    wishColumnWidth: contentWidth,
+    wishColumnGap: 0,
     fromLines,
     gapAfterTo: 0,
     gapBeforeFrom,
@@ -562,16 +727,26 @@ export function drawCardToCanvas(
     cursorY += layout.toLineHeight
   }
 
-  if (layout.wishLines.length > 0) {
+  if (layout.wishColumns.length > 0) {
     cursorY += layout.gapAfterTo
     ctx.fillStyle = palette.body
     ctx.font = `400 ${layout.wishFontSize}px ${SANS_FONT}`
-    for (const line of layout.wishLines) {
-      if (line.length > 0) {
-        ctx.fillText(line, contentX, cursorY)
+    let maxRows = 0
+    for (let colIndex = 0; colIndex < layout.wishColumns.length; colIndex += 1) {
+      const colLines = layout.wishColumns[colIndex]
+      const colX = contentX + colIndex * (layout.wishColumnWidth + layout.wishColumnGap)
+      let colY = cursorY
+      for (const line of colLines) {
+        if (line.length > 0) {
+          ctx.fillText(line, colX, colY)
+        }
+        colY += layout.wishLineHeight
       }
-      cursorY += layout.wishLineHeight
+      if (colLines.length > maxRows) {
+        maxRows = colLines.length
+      }
     }
+    cursorY += maxRows * layout.wishLineHeight
   }
 
   if (layout.fromLines.length > 0) {

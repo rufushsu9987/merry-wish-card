@@ -110,7 +110,7 @@ describe('layoutCardText', () => {
     expect(layout.totalHeight).toBeLessThanOrEqual(maxContentHeight)
   })
 
-  it('truncates extreme many-line wishes with an ellipsis while keeping totalHeight within bounds', () => {
+  it('fits extreme many-line wishes via multi-column layout without truncation', () => {
     const wish = 'a\n'.repeat(140).trim()
     const layout = layoutCardText({
       to: 'Alex',
@@ -120,11 +120,17 @@ describe('layoutCardText', () => {
       maxContentHeight,
       measureWidth: proportionalMeasure,
     })
-    expect(layout.truncated).toBe(true)
+    expect(layout.truncated).toBe(false)
+    expect(layout.wishColumnCount).toBeGreaterThan(1)
+    expect(layout.wishColumns.flat()).toEqual(layout.wishLines)
+    expect(layout.wishLines).toHaveLength(140)
     expect(layout.totalHeight).toBeLessThanOrEqual(maxContentHeight)
-    expect(layout.wishLines.length).toBeGreaterThan(0)
-    expect(layout.wishLines.at(-1)?.endsWith('…')).toBe(true)
     expect(layout.fromLines).toEqual(['From Sam'])
+    for (const line of layout.wishLines) {
+      expect(proportionalMeasure('wish', layout.wishFontSize, line)).toBeLessThanOrEqual(
+        layout.wishColumnWidth + 0.5,
+      )
+    }
   })
 
   it('fits a full-width last kept wish line with an ellipsis within contentWidth', () => {
@@ -135,11 +141,11 @@ describe('layoutCardText', () => {
       wish,
       from: '',
       contentWidth,
-      maxContentHeight,
+      maxContentHeight: 300,
       measureWidth: proportionalMeasure,
     })
     expect(layout.truncated).toBe(true)
-    expect(layout.totalHeight).toBeLessThanOrEqual(maxContentHeight)
+    expect(layout.totalHeight).toBeLessThanOrEqual(300)
     const lastLine = layout.wishLines.at(-1) ?? ''
     expect(lastLine.endsWith('…')).toBe(true)
     expect(proportionalMeasure('wish', layout.wishFontSize, lastLine)).toBeLessThanOrEqual(
@@ -153,11 +159,54 @@ describe('layoutCardText', () => {
       wish: 'Merry Christmas and happy new year!',
       from: 'Sam',
       contentWidth,
-      maxContentHeight: 40,
+      maxContentHeight: 24,
       measureWidth: proportionalMeasure,
     })
     expect(layout.truncated).toBe(true)
-    expect(layout.totalHeight).toBeLessThanOrEqual(40)
+    expect(layout.totalHeight).toBeLessThanOrEqual(24)
+  })
+
+  it('fits extreme valid wishes with 60-char to/from inside artwork safe bounds without truncation', () => {
+    const artworkContentWidth = 486
+    const artworkMaxHeight = 600
+    const maxTo = 'A'.repeat(60)
+    const maxFrom = 'B'.repeat(60)
+
+    const cases = [
+      { label: '100 lines', wish: 'a\n'.repeat(100).trim(), expectMultiCol: true },
+      { label: '140 lines of x', wish: 'x\n'.repeat(140).trim(), expectMultiCol: true },
+      { label: 'alternating blank lines', wish: 'hi\n\n'.repeat(70).trim(), expectMultiCol: true },
+      { label: '279 lines', wish: 'a' + '\n'.repeat(278) + 'b', expectMultiCol: true },
+      { label: '280 W chars', wish: 'W'.repeat(280), expectMultiCol: false },
+      { label: '280 CJK chars', wish: '你'.repeat(280), expectMultiCol: false },
+      { label: '140 CJK lines', wish: '你\n'.repeat(140).trim(), expectMultiCol: true },
+      { label: '140 emoji chars', wish: '🎄'.repeat(140), expectMultiCol: false },
+    ]
+
+    for (const testCase of cases) {
+      const layout = layoutCardText({
+        to: maxTo,
+        wish: testCase.wish,
+        from: maxFrom,
+        contentWidth: artworkContentWidth,
+        maxContentHeight: artworkMaxHeight,
+        measureWidth: proportionalMeasure,
+      })
+      expect(layout.truncated, testCase.label).toBe(false)
+      expect(layout.totalHeight, testCase.label).toBeLessThanOrEqual(artworkMaxHeight)
+      expect(layout.toLines.length, testCase.label).toBeGreaterThan(0)
+      expect(layout.fromLines.length, testCase.label).toBeGreaterThan(0)
+      expect(layout.wishColumns.flat(), testCase.label).toEqual(layout.wishLines)
+      if (testCase.expectMultiCol) {
+        expect(layout.wishColumnCount, testCase.label).toBeGreaterThan(1)
+      }
+      for (const line of layout.wishLines) {
+        expect(
+          proportionalMeasure('wish', layout.wishFontSize, line),
+          testCase.label,
+        ).toBeLessThanOrEqual(layout.wishColumnWidth + 0.5)
+      }
+    }
   })
 })
 
@@ -258,6 +307,47 @@ describe('drawCardToCanvas', () => {
     expect(mock.getStrokeCalls()).toBe(0)
     expect(mock.fillTexts.length).toBeGreaterThanOrEqual(4)
 
+    for (const entry of mock.fillTexts) {
+      expect(entry.x).toBeGreaterThanOrEqual(297)
+      expect(entry.x).toBeLessThanOrEqual(783)
+      expect(entry.y).toBeGreaterThanOrEqual(340)
+      expect(entry.y).toBeLessThanOrEqual(1050)
+    }
+  })
+
+  it('keeps 100-line and alternating blank-line wishes with 60-char to/from inside artwork safe box', () => {
+    const fakeImage = { naturalWidth: 900, naturalHeight: 1205 } as unknown as CanvasImageSource
+    for (const wish of ['a\n'.repeat(100).trim(), 'a\n\n'.repeat(70).trim()]) {
+      const mock = createMockCanvasContext()
+      drawCardToCanvas(
+        mock.ctx,
+        { t: 'A'.repeat(60), w: wish, f: 'B'.repeat(60), th: 'snow' },
+        fakeImage,
+      )
+      expect(mock.getClipCalls()).toBeGreaterThanOrEqual(2)
+      expect(mock.fillTexts.length).toBeGreaterThanOrEqual(4)
+      for (const entry of mock.fillTexts) {
+        expect(entry.x).toBeGreaterThanOrEqual(297)
+        expect(entry.x).toBeLessThanOrEqual(783)
+        expect(entry.y).toBeGreaterThanOrEqual(340)
+        expect(entry.y).toBeLessThanOrEqual(1050)
+      }
+    }
+  })
+
+  it('draws all 140 "x" wish lines across multiple columns inside artwork safe box', () => {
+    const fakeImage = { naturalWidth: 900, naturalHeight: 1205 } as unknown as CanvasImageSource
+    const mock = createMockCanvasContext()
+    drawCardToCanvas(
+      mock.ctx,
+      { t: 'Alex', w: 'x\n'.repeat(140).trim(), f: 'Sam', th: 'classic' },
+      fakeImage,
+    )
+
+    const xEntries = mock.fillTexts.filter((entry) => entry.text === 'x')
+    expect(xEntries).toHaveLength(140)
+    const distinctColumns = new Set(xEntries.map((entry) => Math.round(entry.x)))
+    expect(distinctColumns.size).toBeGreaterThan(1)
     for (const entry of mock.fillTexts) {
       expect(entry.x).toBeGreaterThanOrEqual(297)
       expect(entry.x).toBeLessThanOrEqual(783)
