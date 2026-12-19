@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CardForm } from './components/CardForm'
 import { CardPreview } from './components/CardPreview'
 import { downloadCardPng, EXPORT_ERROR_MESSAGE } from './lib/exportPng'
+import { createReplyDraftStore, readReplyEntryId } from './lib/replyDraft'
 import {
   buildReplyHash,
   buildShareUrl,
@@ -68,18 +69,27 @@ export function App() {
   const [exportingPng, setExportingPng] = useState(false)
   const [pngError, setPngError] = useState<string | null>(null)
   const [formKey, setFormKey] = useState(0)
-  const appliedHashRef = useRef<string | null>(null)
+  const [replyDraftStore] = useState(createReplyDraftStore)
+  const activeReplyEntryIdRef = useRef<string | null>(null)
+  const lastSyncedRef = useRef<{ hash: string; entryId: string | null } | null>(null)
   const hasReplyFormStateRef = useRef(false)
 
   useEffect(() => {
     const syncFromHash = () => {
       const currentHash = window.location.hash
-      if (appliedHashRef.current === currentHash) return
-      appliedHashRef.current = currentHash
+      const currentEntryId = readReplyEntryId(window.history.state)
+      if (
+        lastSyncedRef.current?.hash === currentHash &&
+        lastSyncedRef.current.entryId === currentEntryId
+      ) {
+        return
+      }
 
       const result = parseRouteHash(currentHash)
 
       if (result.mode === 'view') {
+        lastSyncedRef.current = { hash: currentHash, entryId: currentEntryId }
+        activeReplyEntryIdRef.current = null
         setViewCard(result.card)
         setReplyCard(null)
         setHashError(null)
@@ -87,12 +97,21 @@ export function App() {
         return
       }
       if (result.mode === 'reply') {
-        const prefill = deriveReplyPrefill(result.card)
+        const resolution = replyDraftStore.enterReply(
+          currentHash,
+          result.card,
+          window.history.state,
+        )
+        if (resolution.historyState !== null) {
+          window.history.replaceState(resolution.historyState, '')
+        }
+        lastSyncedRef.current = { hash: currentHash, entryId: resolution.entryId }
+        activeReplyEntryIdRef.current = resolution.entryId
         hasReplyFormStateRef.current = true
-        setTo(prefill.to)
-        setWish(prefill.wish)
-        setFrom(prefill.from)
-        setTheme(prefill.theme)
+        setTo(resolution.draft.to)
+        setWish(resolution.draft.wish)
+        setFrom(resolution.draft.from)
+        setTheme(resolution.draft.theme)
         setViewCard(null)
         setReplyCard(result.card)
         setHashError(null)
@@ -103,12 +122,16 @@ export function App() {
         return
       }
       if (result.mode === 'invalid') {
+        lastSyncedRef.current = { hash: currentHash, entryId: currentEntryId }
+        activeReplyEntryIdRef.current = null
         setViewCard(null)
         setReplyCard(null)
         setHashError(result.error)
         setPngError(null)
         return
       }
+      lastSyncedRef.current = { hash: currentHash, entryId: currentEntryId }
+      activeReplyEntryIdRef.current = null
       setViewCard(null)
       setReplyCard(null)
       setHashError(null)
@@ -131,7 +154,7 @@ export function App() {
       window.removeEventListener('hashchange', syncFromHash)
       window.removeEventListener('popstate', syncFromHash)
     }
-  }, [])
+  }, [replyDraftStore])
 
   useEffect(() => {
     if (!copied) return
@@ -143,9 +166,12 @@ export function App() {
   const shareUrl = draft ? buildShareUrl(draft, window.location.href) : null
   const tooLong = draft !== null && shareUrl === null
 
-  function updateField(setter: (value: string) => void) {
+  function updateField(field: 'to' | 'wish' | 'from', setter: (value: string) => void) {
     return (value: string) => {
       setter(value)
+      if (activeReplyEntryIdRef.current !== null) {
+        replyDraftStore.updateDraft(activeReplyEntryIdRef.current, { [field]: value })
+      }
       setCopied(false)
       setShowLinkFallback(false)
       setPngError(null)
@@ -154,6 +180,9 @@ export function App() {
 
   function handleThemeChange(nextTheme: ThemeId) {
     setTheme(nextTheme)
+    if (activeReplyEntryIdRef.current !== null) {
+      replyDraftStore.updateDraft(activeReplyEntryIdRef.current, { theme: nextTheme })
+    }
     setCopied(false)
     setShowLinkFallback(false)
     setPngError(null)
@@ -202,7 +231,8 @@ export function App() {
     setShowLinkFallback(false)
     setPngError(null)
     setFormKey((prev) => prev + 1)
-    appliedHashRef.current = ''
+    lastSyncedRef.current = { hash: '', entryId: null }
+    activeReplyEntryIdRef.current = null
     hasReplyFormStateRef.current = false
     const next = `${window.location.pathname}${window.location.search}`
     if (window.location.hash) {
@@ -295,9 +325,9 @@ export function App() {
             wish={wish}
             from={from}
             theme={theme}
-            onToChange={updateField(setTo)}
-            onWishChange={updateField(setWish)}
-            onFromChange={updateField(setFrom)}
+            onToChange={updateField('to', setTo)}
+            onWishChange={updateField('wish', setWish)}
+            onFromChange={updateField('from', setFrom)}
             onThemeChange={handleThemeChange}
             shareUrl={shareUrl}
             canDownload={draft !== null}
